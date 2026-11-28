@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="762" height="162" viewBox="0 0 254 54" role="img" aria-label="PastTracks logo">
+  <rect x="0" y="2" width="48" height="48" rx="13" fill="#0F2744"/>
+  <path d="M24 7 27.17 14.63 35.41 15.29 29.14 20.67 31.05 28.71 24 24.4 16.95 28.71 18.86 20.67 12.59 15.29 20.83 14.63Z" fill="white"/>
+  <path d="M11 46C9 35 38 42 32 29" fill="none" stroke="#C63040" stroke-width="5" stroke-linecap="round"/>
+  <text x="60" y="34" font-family="Arial,sans-serif" font-weight="700" font-size="31" fill="#0F2744">Past<tspan fill="#BC2736">Tracks</tspan></text>
+  <text x="62" y="47" font-family="Arial,sans-serif" font-size="8" fill="#54687E">T E X A S  •  A U D I O  J O U R N E Y S</text>
+</svg>

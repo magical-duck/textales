@@ -1,0 +1,617 @@
+## Complete Engineering Specification: EchoLocate / PastTracks (Texas Edition)
+Project Name: EchoLocate / PastTracks (Texas Edition)
+Document Version: 3.0.0 (Unified On-Device, Real-Time Vocal Engine & Route Planner)
+Target Environment: Mobile Browsers (iOS 16+ Mobile Safari, Android Chromium/Chrome 110+)
+Architecture: 100% Client-Side Progressive Web Application (PWA) with Zero Cloud Runtime Dependencies
+Geographic Dataset: ~18,000 Historical Markers (State of Texas, USA)
+Total Target Binary / Memory Allocation: < 35 MB total memory allocation for spatial data and scripts
+------------------------------
+## 1. System Architecture & Component Interaction Topology
+The application operates in two distinct lifecycles: an offline compile-time data transformation pipeline and a client-side on-device runtime execution layer.
+
+===================================================================================================
+                                PHASE 1: OFFLINE BUILD / INGESTION (Python)
+===================================================================================================
+ [Raw CSV: ~18k Markers] 
+         │ 
+         ├── 1. UTM Zone 14N/15N to WGS84 Lat/Lng Conversion (`pyproj`)
+         ├── 2. Texas Bounding Box Outlier Detection + Address Geocoding Fallback
+         ├── 3. LLM Multi-Persona Script Synthesis + Thematic Tone Classification
+         └── 4. Compact Array Serialization ➔ `public/data/markers.json` (~14 MB)
+===================================================================================================
+                                PHASE 2: CLIENT-SIDE EXECUTION (Mobile PWA)
+===================================================================================================
+                                     ┌────────────────────────┐
+                                     │  Service Worker Cache  │
+                                     │ (HTML, JS, CSS, JSON)  │
+                                     └───────────┬────────────┘
+                                                 │
+                                                 ▼
+                                     ┌────────────────────────┐
+                                     │   Local Flatbush Tree  │
+                                     │ (18k Spatial Index DB) │
+                                     └───────────┬────────────┘
+                                                 │
+        ┌────────────────────────────────────────┴────────────────────────────────────────┐
+        │                                                                                 │
+        ▼                                                                                 ▼
+┌─────────────────────────────────┐                             ┌─────────────────────────────────┐
+│     MODULE A: ACTIVE DRIVE      │                             │     MODULE B: TRIP PLANNER      │
+│ ┌─────────────────────────────┐ │                             │ ┌─────────────────────────────┐ │
+│ │ Continuous GPS Watcher      │ │                             │ │ OSRM / Native Route Fetcher │ │
+│ └──────────────┬──────────────┘ │                             │ └──────────────┬──────────────┘ │
+│                │                │                             │                │                │
+│                ▼                │                             │                ▼                │
+│ ┌─────────────────────────────┐ │                             │ ┌─────────────────────────────┐ │
+│ │ Velocity / Threshold Solver │ │                             │ │ Polyline Corridor R-Tree    │ │
+│ └──────────────┬──────────────┘ │                             │ └──────────────┬──────────────┘ │
+│                │                │                             │                │                │
+│                ▼                │                             │                ▼                │
+│ ┌─────────────────────────────┐ │                             │ ┌─────────────────────────────┐ │
+│ │ Spatial Trigger Detection   │ │                             │ │ Checkbox Waypoint Selection │ │
+│ └──────────────┬──────────────┘ │                             │ └──────────────┬──────────────┘ │
+│                │                │                             │                │                │
+│                ▼                │                             │                ▼                │
+│ ┌─────────────────────────────┐ │                             │ ┌─────────────────────────────┐ │
+│ │ FIFO Playback Queue & Lock  │ │                             │ │ Google/Apple Deep-Link Nav  │ │
+│ └──────────────┬──────────────┘ │                             │ └─────────────────────────────┘ │
+│                │                │                                                               │
+│                ▼                │                                                               │
+│ ┌─────────────────────────────┐ │                                                               │
+│ │ Persona Speech Synthesizer  │ │                                                               │
+│ └─────────────────────────────┘ │                                                               │
+└─────────────────────────────────┴───────────────────────────────────────────────────────────────┘
+
+------------------------------
+## 2. Ingestion & Pre-Processing Pipeline (process_markers.py)
+The pre-processing script converts the input data, provides fallback geocoding for malformed spatial records, maps the text into celebrity persona scripts using an LLM, and formats the output into a compacted JSON payload.
+## 2.1 Coordinate Conversion & Geographic Integrity Rules
+The pipeline reads UTM_Easting, UTM_Northing, and UTM_Zone (Zones 14N and 15N cover the State of Texas).
+
+import pyprojfrom typing import Tuple, Optional
+# Pre-instantiate spatial transformersTRANSFORMER_14N = pyproj.Transformer.from_crs("EPSG:32614", "EPSG:4326", always_xy=True)TRANSFORMER_15N = pyproj.Transformer.from_crs("EPSG:32615", "EPSG:4326", always_xy=True)
+# Strict Texas geographic bounding box limitsTEXAS_LAT_MIN, TEXAS_LAT_MAX = 25.837377, 36.500704TEXAS_LNG_MIN, TEXAS_LNG_MAX = -106.646646, -93.508292
+def convert_utm_to_wgs84(easting: float, northing: float, zone: str) -> Optional[Tuple[float, float]]:
+    try:
+        zone_clean = str(zone).strip().upper().replace("N", "")
+        if zone_clean == "14":
+            lng, lat = TRANSFORMER_14N.transform(easting, northing)
+        elif zone_clean == "15":
+            lng, lat = TRANSFORMER_15N.transform(easting, northing)
+        else:
+            return None
+
+        # Verify Texas boundary constraints
+        if TEXAS_LAT_MIN <= lat <= TEXAS_LAT_MAX and TEXAS_LNG_MIN <= lng <= TEXAS_LNG_MAX:
+            return round(lat, 6), round(lng, 6)
+        return None
+    except Exception:
+        return None
+
+
+* Fallback Logic: If convert_utm_to_wgs84 returns None (due to missing coordinates, malformed numbers, or out-of-boundary calculations), the script calls a geocoding service against street_address (e.g., Nominatim / Mapbox Geocoding API with a bounding box lock on countrycodes=us and state=Texas).
+
+## 2.2 LLM Celebrity Persona Generation Prompt
+Each record is passed to an LLM to generate narrative scripts adapted for specific celebrity styles and classified by tone.
+
+SYSTEM PROMPT:
+You are an expert audio dramatist and historical guide for vehicle road trips.
+Transform the provided raw historical marker into engaging spoken scripts for 4 distinct celebrity personas, and classify the primary tone.
+
+INPUT DATA:
+- Title: {title}
+- Address: {street_address}
+- Historical Significance: {raw_significance}
+
+REQUIREMENTS:
+1. Tone Classification (Select exactly one):
+   - "cheery": Upbeat community milestones, local festivals, civic triumphs.
+   - "funny": Eccentric figures, bizarre historical occurrences, ironic events.
+   - "sad": Tragedies, disasters, solemn war memorials, loss of life.
+   - "reflective": Civil rights, deep philosophical shifts, cultural heritage.
+   - "entertaining": Action-packed pioneer conflicts, outlaws, shootouts, folklore.
+   - "matter-of-fact": Infrastructure, architecture, treaties, civic demarcations.
+
+2. Persona Script Delivery Rules (Write phonetically, no brackets, 60-90 words each):
+   - "tc" (Tom Cruise Persona): High stakes, cinematic momentum, punchy cadence, energetic hook.
+   - "np" (Natalie Portman Persona): Poetic, articulate, emotionally nuanced, reflective framing.
+   - "md" (Matt Damon Persona): Grounded everyman, conversational, dry wit, accessible narrative.
+   - "jc" (Jessica Chastain Persona): Dramatic gravitas, commanding authority, intense historical clarity.
+
+OUTPUT FORMAT (Valid JSON Only):
+{
+  "category": "string",
+  "tone": "cheery|funny|sad|reflective|entertaining|matter-of-fact",
+  "scripts": {
+    "tc": "string",
+    "np": "string",
+    "md": "string",
+    "jc": "string"
+  }
+}
+
+## 2.3 Optimized Static Data Format (public/data/markers.json)
+Field names are minified to single characters to keep the uncompressed JSON payload for all 18,000 entries under 14 MB (which drops to ~3.8 MB under Brotli/Gzip transfer encoding).
+
+export interface MarkerRecord {
+  id: number;     // Unique identifier
+  t: string;      // Title
+  a: string;      // Physical Street Address
+  lat: number;    // WGS84 Latitude (e.g., 29.425963)
+  lng: number;    // WGS84 Longitude (e.g., -98.486142)
+  c: string;      // Category
+  v: 'cheery' | 'funny' | 'sad' | 'reflective' | 'entertaining' | 'matter-of-fact'; // Base Tone Vibe
+  s: {            // Spoken Scripts
+    tc: string;   // Tom Cruise style
+    np: string;   // Natalie Portman style
+    md: string;   // Matt Damon style
+    jc: string;   // Jessica Chastain style
+  };
+}
+
+------------------------------
+## 3. On-Device Spatial Indexing & Proximity Engine
+To eliminate runtime loops over 18,000 items on low-power mobile devices, the app utilizes an in-memory 2D R-Tree built with flatbush.
+## 3.1 Index Lifecycle & Memory Initialization
+
+import Flatbush from 'flatbush';
+let spatialIndex: Flatbush | null = null;let markerDatabase: MarkerRecord[] = [];
+export function initializeSpatialDatabase(data: MarkerRecord[]): void {
+  markerDatabase = data;
+  spatialIndex = new Flatbush(data.length);
+
+  for (let i = 0; i < data.length; i++) {
+    const marker = data[i];
+    // Add point coordinates (minX, minY, maxX, maxY)
+    spatialIndex.add(marker.lng, marker.lat, marker.lng, marker.lat);
+  }
+  
+  // Index build completes in < 40ms for 18,000 points
+  spatialIndex.finish();
+}
+
+## 3.2 Two-Stage Geographic Search Pipeline
+
+export function queryMarkersInRadius(
+  userLat: number, 
+  userLng: number, 
+  radiusMeters: number
+): (MarkerRecord & { distance: number })[] {
+  if (!spatialIndex) return [];
+
+  // Stage 1: Fast Bounding Box Approximation (1 meter ≈ 0.00000899 degrees latitude)
+  const degDelta = (radiusMeters * 1.1) / 111320;
+  
+  const candidateIndices = spatialIndex.search(
+    userLng - degDelta,
+    userLat - degDelta,
+    userLng + degDelta,
+    userLat + degDelta
+  );
+
+  const matched: (MarkerRecord & { distance: number })[] = [];
+
+  // Stage 2: High-Precision Haversine Validation
+  for (let i = 0; i < candidateIndices.length; i++) {
+    const candidate = markerDatabase[candidateIndices[i]];
+    const dist = calculateHaversineDistance(userLat, userLng, candidate.lat, candidate.lng);
+    
+    if (dist <= radiusMeters) {
+      matched.push({ ...candidate, distance: dist });
+    }
+  }
+
+  return matched.sort((a, b) => a.distance - b.distance);
+}
+export function calculateHaversineDistance(
+  lat1: number, 
+  lon1: number, 
+  lat2: number, 
+  lon2: number
+): number {
+  const R = 6371000; // Mean Earth radius in meters
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  
+  const a = 
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * 
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    
+  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+------------------------------
+## 4. Voice Persona Modulation & Audio Playback Architecture
+The vocalization layer combines the written LLM celebrity scripts with client-side parameter modulation (Pitch, Rate, and Voice Profiles) via the W3C Web Speech API (SpeechSynthesis).
+## 4.1 Persona Speech Modulation Matrix
+
+export interface PersonaProfile {
+  id: 'tc' | 'np' | 'md' | 'jc';
+  name: string;
+  avatar: string;
+  preferredGender: 'male' | 'female';
+  basePitch: number; // 0.0 to 2.0 (Default: 1.0)
+  baseRate: number;  // 0.1 to 10.0 (Default: 1.0)
+  volume: number;    // 0.0 to 1.0
+}
+export const PERSONA_PROFILES: Record<'tc' | 'np' | 'md' | 'jc', PersonaProfile> = {
+  tc: { id: 'tc', name: 'Maverick Narrator (Tom Cruise Style)', avatar: '✈️', preferredGender: 'male', basePitch: 1.14, baseRate: 1.15, volume: 1.0 },
+  np: { id: 'np', name: 'Reflective Historian (Natalie Portman Style)', avatar: '🎭', preferredGender: 'female', basePitch: 1.06, baseRate: 0.94, volume: 0.95 },
+  md: { id: 'md', name: 'Pragmatic Storyteller (Matt Damon Style)', avatar: '🚀', preferredGender: 'male', basePitch: 0.96, baseRate: 1.04, volume: 1.0 },
+  jc: { id: 'jc', name: 'Dramatic Chronicler (Jessica Chastain Style)', avatar: '🌟', preferredGender: 'female', basePitch: 1.02, baseRate: 0.90, volume: 0.95 }
+};
+export const TONE_MODULATION_MAP: Record<string, { pitchMod: number; rateMod: number; volMod: number }> = {
+  cheery:          { pitchMod: 1.10, rateMod: 1.05, volMod: 1.00 },
+  funny:           { pitchMod: 1.05, rateMod: 1.10, volMod: 1.00 },
+  sad:             { pitchMod: 0.85, rateMod: 0.82, volMod: 0.80 },
+  reflective:      { pitchMod: 0.92, rateMod: 0.88, volMod: 0.90 },
+  'matter-of-fact': { pitchMod: 1.00, rateMod: 1.00, volMod: 1.00 },
+  entertaining:    { pitchMod: 1.08, rateMod: 1.02, volMod: 1.00 }
+};
+
+## 4.2 Single-Audio Locking Execution Controller
+
+export function playMarkerVocalization(
+  scriptText: string,
+  personaKey: 'tc' | 'np' | 'md' | 'jc',
+  toneKey: string,
+  onStart: () => void,
+  onEnd: () => void
+): void {
+  // Cancel active speech to avoid overlapping
+  window.speechSynthesis.cancel();
+
+  const utterance = new SpeechSynthesisUtterance(scriptText);
+  const persona = PERSONA_PROFILES[personaKey];
+  const toneMod = TONE_MODULATION_MAP[toneKey] || TONE_MODULATION_MAP['matter-of-fact'];
+
+  // Calculate blended acoustic variables
+  utterance.pitch = Math.min(2.0, Math.max(0.5, persona.basePitch * toneMod.pitchMod));
+  utterance.rate = Math.min(2.5, Math.max(0.5, persona.baseRate * toneMod.rateMod));
+  utterance.volume = persona.volume * toneMod.volMod;
+
+  // Resolve matching on-device system voice
+  const availableVoices = window.speechSynthesis.getVoices();
+  const englishVoices = availableVoices.filter(v => v.lang.startsWith('en'));
+  
+  const matchedVoice = englishVoices.find(v => 
+    persona.preferredGender === 'male' 
+      ? v.name.toLowerCase().includes('male') || v.name.toLowerCase().includes('daniel') || v.name.toLowerCase().includes('david')
+      : v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('samantha') || v.name.toLowerCase().includes('karen')
+  ) || englishVoices[0] || null;
+
+  if (matchedVoice) {
+    utterance.voice = matchedVoice;
+  }
+
+  utterance.onstart = () => onStart();
+  utterance.onend = () => onEnd();
+  utterance.onerror = (e) => {
+    console.error("Speech Synthesis Error:", e);
+    onEnd();
+  };
+
+  window.speechSynthesis.speak(utterance);
+}
+
+------------------------------
+## 5. Mobile Runtime State Management & Geofencing Engine## 5.1 Dynamic Tracking Profiles
+The application calculates device speed dynamically from successive GPS fixes to switch tracking profiles:
+
+| Computed Speed Interval | Operational Mode | Search Radius | Trigger Threshold | Marker Cooldown |
+|---|---|---|---|---|
+| < 8 km/h (or < 2.2 m/s) | Walking Mode | 300 Meters | 30 Meters | 45 Minutes |
+| ≥ 8 km/h (or ≥ 2.2 m/s) | Driving Mode | 1,500 Meters | 120 Meters | 30 Minutes |
+
+## 5.2 FIFO Playback Queue & Debouncing Controller
+
+class DrivingAudioQueueController {
+  private playbackQueue: { marker: MarkerRecord; script: string }[] = [];
+  private isSpeaking = false;
+  private selectedPersona: 'tc' | 'np' | 'md' | 'jc' = 'tc';
+  private cooldownRegistry = new Map<number, number>(); // <MarkerID, Timestamp>
+
+  public setPersona(persona: 'tc' | 'np' | 'md' | 'jc'): void {
+    this.selectedPersona = persona;
+  }
+
+  public handleGpsProximityScan(userLat: number, userLng: number, speedMps: number): void {
+    const isDriving = speedMps >= 2.2;
+    const triggerRadius = isDriving ? 120 : 30;
+    const nearby = queryMarkersInRadius(userLat, userLng, triggerRadius);
+
+    const now = Date.now();
+    const cooldownPeriod = isDriving ? 30 * 60 * 1000 : 45 * 60 * 1000;
+
+    for (const marker of nearby) {
+      // Cooldown check
+      const lastPlayed = this.cooldownRegistry.get(marker.id);
+      if (lastPlayed && (now - lastPlayed < cooldownPeriod)) {
+        continue;
+      }
+
+      // Check if already in queue
+      if (this.playbackQueue.some(item => item.marker.id === marker.id)) {
+        continue;
+      }
+
+      // Add to queue
+      this.playbackQueue.push({
+        marker,
+        script: marker.s[this.selectedPersona]
+      });
+    }
+
+    this.drainQueue();
+  }
+
+  private drainQueue(): void {
+    if (this.isSpeaking || this.playbackQueue.length === 0) return;
+
+    this.isSpeaking = true;
+    const currentItem = this.playbackQueue.shift()!;
+
+    // Set cooldown timestamp
+    this.cooldownRegistry.set(currentItem.marker.id, Date.now());
+
+    playMarkerVocalization(
+      currentItem.script,
+      this.selectedPersona,
+      currentItem.marker.v,
+      () => {
+        // Broadcast custom event for UI updates
+        window.dispatchEvent(new CustomEvent('marker-speech-start', { detail: currentItem.marker }));
+      },
+      () => {
+        window.dispatchEvent(new CustomEvent('marker-speech-end', { detail: currentItem.marker }));
+        this.isSpeaking = false;
+        // 3-second safety gap before triggering the next queued marker
+        setTimeout(() => this.drainQueue(), 3000);
+      }
+    );
+  }
+}
+export const DrivingQueueManager = new DrivingAudioQueueController();
+
+------------------------------
+## 6. Route-Planning & Trip-Corridor Spatial Search
+Travelers can plan a route between Texas cities, inspect all markers within an offset corridor (e.g., 2 km of the highway), select specific markers as waypoints, and export the customized itinerary directly to Google Maps or Apple Maps.
+## 6.1 Trip Planning & Corridor Buffer Geometry
+
+import polyline from '@mapbox/polyline';
+export interface RouteOptionPlan {
+  totalDistanceMeters: number;
+  totalDurationSeconds: number;
+  geometry: string; // Encoded polyline
+  markersAlongRoute: (MarkerRecord & { distanceFromRouteMeters: number })[];
+}
+export async function calculateTripCorridor(
+  startLat: number, 
+  startLng: number, 
+  endLat: number, 
+  endLng: number,
+  corridorBufferMeters: number = 2000
+): Promise<RouteOptionPlan> {
+  // 1. Fetch Driving Route Geometry from public routing API (OSRM instance)
+  const routeUrl = `https://project-osrm.org{startLng},${startLat};${endLng},${endLat}?overview=full&geometries=polyline`;
+  const response = await fetch(routeUrl);
+  const data = await response.json();
+
+  if (!data.routes || data.routes.length === 0) {
+    throw new Error("No driving route could be calculated between these coordinates.");
+  }
+
+  const primaryRoute = data.routes[0];
+  const decodedPath: [number, number][] = polyline.decode(primaryRoute.geometry);
+
+  // 2. Spatial Index Corridor Search (Sample every 10th vertex along the polyline)
+  const degDelta = (corridorBufferMeters * 1.1) / 111320;
+  const discoveredMarkerIds = new Map<number, MarkerRecord & { distanceFromRouteMeters: number }>();
+
+  for (let i = 0; i < decodedPath.length; i += 10) {
+    const [pathLat, pathLng] = decodedPath[i];
+    
+    // Query local bounding box from the R-Tree
+    const candidates = spatialIndex!.search(
+      pathLng - degDelta,
+      pathLat - degDelta,
+      pathLng + degDelta,
+      pathLat + degDelta
+    );
+
+    for (const idx of candidates) {
+      const marker = markerDatabase[idx];
+      if (!discoveredMarkerIds.has(marker.id)) {
+        // Calculate exact perpendicular distance to this segment point
+        const dist = calculateHaversineDistance(pathLat, pathLng, marker.lat, marker.lng);
+        if (dist <= corridorBufferMeters) {
+          discoveredMarkerIds.set(marker.id, { ...marker, distanceFromRouteMeters: dist });
+        }
+      }
+    }
+  }
+
+  return {
+    totalDistanceMeters: primaryRoute.distance,
+    totalDurationSeconds: primaryRoute.duration,
+    geometry: primaryRoute.geometry,
+    markersAlongRoute: Array.from(discoveredMarkerIds.values()).sort(
+      (a, b) => a.distanceFromRouteMeters - b.distanceFromRouteMeters
+    )
+  };
+}
+
+## 6.2 External Multi-Stop Navigation Export Engine
+
+export function exportCustomRouteToNativeMaps(
+  startLat: number,
+  startLng: number,
+  destLat: number,
+  destLng: number,
+  selectedWaypoints: MarkerRecord[],
+  preferredPlatform: 'google' | 'apple'
+): string {
+  // Respect platform limits (Google: max 9 intermediate waypoints; Apple: max 13)
+  const waypointLimit = preferredPlatform === 'google' ? 9 : 13;
+  const clampedWaypoints = selectedWaypoints.slice(0, waypointLimit);
+
+  if (preferredPlatform === 'google') {
+    // Format: https://google.com|lat2,lng2
+    const waypointsParam = clampedWaypoints
+      .map(wp => `${wp.lat},${wp.lng}`)
+      .join('%7C');
+
+    return `https://google.com{startLat},${startLng}&destination=${destLat},${destLng}${
+      waypointsParam ? `&waypoints=${waypointsParam}` : ''
+    }&travelmode=driving`;
+  } else {
+    // Format: https://apple.com
+    const waypointsFormatted = clampedWaypoints
+      .map(wp => `${wp.lat},${wp.lng}`)
+      .join('+to:');
+
+    const destinationString = waypointsFormatted 
+      ? `${waypointsFormatted}+to:${destLat},${destLng}`
+      : `${destLat},${destLng}`;
+
+    return `https://apple.com{startLat},${startLng}&daddr=${destinationString}&dirflg=d`;
+  }
+}
+
+------------------------------
+## 7. UI/UX Interface Specifications
+The application uses an asphalt/amber HUD interface designed for in-vehicle legibility.
+## 7.1 View 1: Active Hands-Free Driver HUD
+
+┌──────────────────────────────────────────────────────────────────┐
+│ [● GPS LIVE: 68 MPH]     GUIDE: [✈️ MAVERICK (TC) ▾]     ( ⚙ )   │
+├──────────────────────────────────────────────────────────────────┤
+│                                                                  │
+│                       ((( 📢 ACTIVE )))                          │
+│                   HISTORICAL MARKER IN RANGE                     │
+│                                                                  │
+│  Gonzales "Come and Take It" Cannon                              │
+│  [ TONE: ENTERTAINING ] • [ DISTANCE: 85m ]                      │
+│                                                                  │
+│  "Listen up! Look right out your window. This is the             │
+│   exact spot where the Texas Revolution sparked into fire.       │
+│   In October 1835, Mexican troops came to reclaim a small brass  │
+│   cannon. The Texans raised a homemade flag and gave a legendary │
+│   answer: Come and Take It..."                                   │
+│                                                                  │
+│        [ ⏸ Pause ]          [ ⏭ Skip ]          [ 🔁 Replay ]     │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│ UPCOMING MARKERS ON YOUR ROUTE                                   │
+│ ──────────────────────────────────────────────────────────────── │
+│ 📍 1. Sam Houston Oak (420m ahead)                               │
+│    "Under this historic canopy..."                               │
+│    [ Tone: Reflective ]                 [ 🗺️ Deep Link ]         │
+│                                                                  │
+│ 📍 2. Old Chisholm Trail Crossing (1.1km ahead)                  │
+│    "Over 5 million head of cattle..."                            │
+│    [ Tone: Matter-of-Fact ]             [ 🗺️ Deep Link ]         │
+└──────────────────────────────────────────────────────────────────┘
+
+## 7.2 View 2: Route Corridor Trip Planner
+
+┌──────────────────────────────────────────────────────────────────┐
+│ 🗺️ HISTORIC TEXAS ROUTE BUILDER                     [ ✕ Close ]  │
+├──────────────────────────────────────────────────────────────────┤
+│ Start Location:       [ Austin-Bergstrom Airport (ABIA)      ]   │
+│ Target Destination:   [ The Alamo, San Antonio, TX           ]   │
+│ Corridor Buffer:      [ 2.0 km Highway Offset ▾              ]   │
+│                                                                  │
+│                       [ 🔍 SCAN ROUTE CORRIDOR ]                 │
+├──────────────────────────────────────────────────────────────────┤
+│ FOUND 24 HISTORICAL MARKERS ALONG I-35 / SH-130 CORRIDOR         │
+│ Select stops to include (Max 9 for Google / 13 for Apple):       │
+│ ──────────────────────────────────────────────────────────────── │
+│ [✔] 1. Stagecoach Inn (Salado)                                   │
+│     Offset: 120m from route | Tone: Entertaining                 │
+│                                                                  │
+│ [✔] 2. San Marcos River Springs                                  │
+│     Offset: 450m from route | Tone: Reflective                   │
+│                                                                  │
+│ [ ] 3. Camp Ben McCulloch Confederate Reunion Grounds            │
+│     Offset: 1.8km from route | Tone: Sad                         │
+│                                                                  │
+│ [✔] 4. Old Blanco County Courthouse                              │
+│     Offset: 800m from route | Tone: Matter-of-Fact               │
+├──────────────────────────────────────────────────────────────────┤
+│ 3 STOPS SELECTED                                                 │
+│  [ 🚗 EXPORT TO GOOGLE MAPS ]       [ 🍏 EXPORT TO APPLE MAPS ]  │
+└──────────────────────────────────────────────────────────────────┘
+
+------------------------------
+## 8. Mobile Browser Hardening & Workarounds## 8.1 Continuous Screen Wake Lock API
+Prevents mobile Safari/Chrome from locking the screen and suspending location timers while docked on a vehicle dashboard.
+
+let wakeLockSentinel: WakeLockSentinel | null = null;
+export async function engageScreenWakeLock(): Promise<void> {
+  if ('wakeLock' in navigator) {
+    try {
+      wakeLockSentinel = await navigator.wakeLock.request('screen');
+      wakeLockSentinel.addEventListener('release', () => {
+        wakeLockSentinel = null;
+      });
+    } catch (err) {
+      console.warn("Screen Wake Lock initialization skipped or rejected:", err);
+    }
+  }
+}
+// Re-acquire lock if tab visibility changes
+document.addEventListener('visibilitychange', async () => {
+  if (wakeLockSentinel === null && document.visibilityState === 'visible') {
+    await engageScreenWakeLock();
+  }
+});
+
+## 8.2 Autoplay Audio Policy Gesture Initialization
+Modern mobile browsers block synthetic speech unless the AudioContext / SpeechSynthesis stack is unlocked by a direct user gesture.
+
+* Resolution: An onboarding modal with a "Start Driving Tour" button must be tapped before the main HUD mounts.
+* Unlock Trigger:
+
+export function unlockMobileAudioContext(): void {
+  // Speak an empty utterance to unlock the media queue on iOS/Android
+  const silentUnlock = new SpeechSynthesisUtterance('');
+  silentUnlock.volume = 0.0;
+  silentUnlock.rate = 10.0; // Complete instantly
+  window.speechSynthesis.speak(silentUnlock);
+  
+  // Initialize voice lists
+  window.speechSynthesis.getVoices();
+}
+
+------------------------------
+## 9. Comprehensive Implementation Checklist
+Use this execution matrix to guide development step-by-step:
+
+* Step 1: Python Processing Engine (pipeline/process_markers.py)
+* Write the pyproj transformer script handling Texas Zones 14N and 15N.
+   * Add the geographic boundary validation check.
+   * Add the batch LLM prompt runner to build multi-persona scripts (tc, np, md, jc) with tone tags.
+   * Output the minified JSON file to public/data/markers.json.
+* Step 2: Core React Frontend & Spatial Engine Scaffolding
+* Set up a Vite + React + TypeScript + Tailwind CSS project with PWA support (vite-plugin-pwa).
+   * Integrate flatbush and construct the in-memory R-Tree loading hook (useSpatialDatabase).
+   * Implement the calculateHaversineDistance math helper.
+* Step 3: Vocal Engine & Speech Synthesis Module
+* Build audioEngine.ts to map persona parameters and apply tone modifiers.
+   * Implement DrivingAudioQueueController with FIFO queueing, deduplication, and cooldowns.
+   * Build the audio gesture unlock modal for initial page load.
+* Step 4: Route Corridor Trip Planner
+* Create the trip planner view with inputs for origin, destination, and corridor buffer distance.
+   * Wire up the OSRM route fetcher and polyline decoding logic.
+   * Build the R-Tree corridor search algorithm.
+   * Implement the deep-link navigation URL generators for Google Maps and Apple Maps.
+* Step 5: Mobile Hardening & PWA Offline Setup
+* Implement the Screen Wake Lock API lifecycle handler.
+   * Configure sw.js to precache all static assets and the ~14 MB markers.json dataset for 100% offline use.
+
+------------------------------
+Would you like to generate the complete Python data conversion script (process_markers.py) first, or start building the React components and spatial index hooks?
+

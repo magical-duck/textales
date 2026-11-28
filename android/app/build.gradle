@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'org.pasttracks'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'org.pasttracks'
+        minSdk 26
+        targetSdk 35
+        versionCode 12
+        versionName '0.8.2'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { buildConfig true }
+}
+
+dependencies { testImplementation 'junit:junit:4.13.2' }

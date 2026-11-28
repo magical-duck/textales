@@ -1,0 +1,35 @@
+{
+  "workbook": "C:\\Users\\varsh\\CAC_2026\\AtlasDataDownload_20260823_140010_5124229\\Historical Marker_20260823_140007_6489815.xlsx",
+  "gis": {
+    "records": 16137,
+    "valid_geometry": 16137,
+    "zero_attribute_coordinates": 3028,
+    "positive_attribute_longitude": 52
+  },
+  "counts": {
+    "records": 17369,
+    "located": 15208,
+    "eligible": 13257,
+    "condition_requires_review": 2142,
+    "access_requires_review": 942,
+    "missing_text": 774,
+    "missing_utm_resolved_from_geometry": 2218,
+    "no_gis_match": 1240,
+    "marker_id_conflict": 918,
+    "duplicate_gis_atlas_id": 3
+  },
+  "source_hashes": {
+    "AtlasDataDownload_20260823_140010_5124229\\Historical Marker_20260823_140007_6489815.xlsx": "83a2c08927b8444eb1c8ddfc5244da6c53b5be8ed7b695053248e92c21a268fd",
+    "HistoricalMarkers_shp\\HistoricalMarkers\\HistoricalMarkers.shp": "60b5e06e2d6410ec1c503e2288a1aff15b4a94de41fc9d31fa2285fd1dcec195",
+    "HistoricalMarkers_shp\\HistoricalMarkers\\HistoricalMarkers.dbf": "e146771759ef6f97abf68365009c694e9e8c2ec1cd4b0396d19f265d77231802",
+    "HistoricalMarkers_shp\\HistoricalMarkers\\HistoricalMarkers.prj": "4ac8e8cc0aef7ee91fde778692a14c00f497a02f9dc386d4dee807ef21d0be9d",
+    "HistoricalMarkers_shp\\HistoricalMarkers\\HistoricalMarkers.shx": "0a7b2452899896bb04fa54ed3f2abd6ee1bd33515d6638c483c752015140556d"
+  },
+  "database_bytes": 21114880,
+  "limitations": [
+    "Texas bounding box is a coarse screen, not a state polygon or field accuracy guarantee.",
+    "Workbook UTM datum is unconfirmed; no UTM conversion or address geocoding fallback applied.",
+    "Duplicate GIS keys and disagreeing marker numbers are quarantined; no silent corrections.",
+    "Only In Situ, explicitly non-private markers with text and accepted geometry are eligible for automatic narration."
+  ]
+}

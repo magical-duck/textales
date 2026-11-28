@@ -1,0 +1,38 @@
+.tools/
+__pycache__/
+*.pyc
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+
+# Generated release files and demonstration media
+/outputs/
+*.apk
+*.aab
+*.mp4
+*.mov
+*.webm
+*.avi
+
+# Local device captures, location samples, and development reports.
+# Preserve the dataset audits referenced by the README.
+/reports/*
+!/reports/data-audit.json
+!/reports/data-issues.json
+!/reports/implementation-status.md
+!/reports/implementation-v0.2.md
+
+# Local signing keys and credentials
+*.jks
+*.keystore
+key.properties
+keystore.properties
+.env
+.env.*
+!.env.example
+
+# Operating-system files
+Thumbs.db
+.DS_Store
