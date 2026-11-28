@@ -180,4 +180,4 @@ Historical-marker records and inscriptions come from the Texas Historical Commis
 
 Photographs retain their individual licenses and attribution requirements. See [photo credits](docs/photo-credits.md) and [image correction notes](docs/photo-straightening.md). Marker photographs also come from separate official sources; do not assume that every image or historical record shares one license.
 
-**A source-code license has not yet been selected or added to this repository.** Add a `LICENSE` file before distributing the code as open source, and review redistribution terms for the bundled dataset and photographs separately.
+The project's source code is available under the [MIT License](LICENSE). Third-party datasets and photographs retain their separate terms and attribution requirements; the code license does not relicense those materials.
